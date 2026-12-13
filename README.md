@@ -106,3 +106,7 @@ newlib, Multiversal Interfaces, and the Retro68 and GCC runtimes, and the gzip d
 their notices are in `licences/` and, for Mac users, in "Licenses" on the release disk. An
 installer you make carries the installer program, so carry those notices with it too (a line in
 your Read Me pointing to them is enough for most; check the terms in `licences/`).
+
+The MIT License covers EUP's code. It doesn't cover the name EUP, its icons or its branding, and
+OneInAMillion Software keeps all rights to those. If you fork EUP, give it a new name and icon. You
+can (and are encouraged to) say it's based on EUP.
