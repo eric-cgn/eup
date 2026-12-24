@@ -31,9 +31,8 @@ FROM = 'From OneInAMillion Software, makers of Mill. Freeware, MIT.'
 REQUIREMENTS = ['EUP and the installers it makes need a Mac Plus or later and System 6.0.3 or later.',
                 'EUP needs 512K of memory.']
 
-# The page's own words. DRAFT: waiting for the user's wording.
-WHICH = ('Most people want the EUP Program Disk. The Installer Shell alone is for builds that fetch it, '
-         'and the source is for building the eup command.')
+# The page's own words
+WHICH = 'Most people want the EUP Program Disk. The source is for building the eup command.'
 SOURCE = 'The source and the documentation are on <A HREF="https://github.com/eric-cgn/eup">GitHub</A>.'
 
 
