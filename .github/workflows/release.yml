@@ -1,22 +1,27 @@
 # Every push to main: if core/version.h names a version with no release yet, build EUP, tag
 # the commit vX.Y, and make a GitHub release with the Mac disk, EUP and the Installer Shell
 # alone (.bin and .hqx, for builds that fetch the shell), and the source for the eup command.
-# Its notes are the version's section of CHANGES.md. A push that keeps the version does
-# nothing.
+# Its notes are the version's section of CHANGES.md. Then it rebuilds the download site
+# (eup.1in1e6.com) from the newest releases. A push that keeps the version does nothing. Run
+# it by hand to rebuild the site alone.
 name: Release
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 # One at a time, so two quick landings can't both release the same version
 concurrency: release
 
 jobs:
   release:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      new: ${{ steps.version.outputs.new }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - id: version
@@ -58,3 +63,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "EUP $VERSION" --notes-file notes.txt
+
+  site:
+    needs: release
+    if: always() && ((needs.release.result == 'success' && needs.release.outputs.new == 'yes') || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: The three newest releases' files (tagged vX.Y, so not the dev pre-release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p site/download
+          gh release list --limit 100 --exclude-pre-releases --json tagName,createdAt -q 'map(select(.tagName | test("^v[0-9]"))) | sort_by(.createdAt) | reverse | .[:3][] | .tagName' | while read -r tag; do
+            gh release download "$tag" --dir site/download --pattern 'EUP-*' --pattern 'Installer-Shell-*' --pattern 'eup-*'
+          done
+      - name: Page
+        run: python3 tools/site.py site
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
