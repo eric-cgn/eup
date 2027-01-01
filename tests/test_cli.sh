@@ -45,6 +45,12 @@ if ./eup build "$T/broken" -o "$T/out-require" 2>"$T/err"; then bad "require wit
 		ok "require without detect" || { bad "require without detect"; cat "$T/err"; }; fi
 { cat examples/hello/hello.ini; printf '[upgrade]\ndetect = Hello\nrequire = Hello\n'; } > "$T/broken/hello.ini"
 ./eup check "$T/broken" >/dev/null 2>"$T/err" && ok "require" || { bad "require"; cat "$T/err"; }
+# the special folders, restart, and system
+{ cat examples/hello/hello.ini; printf '[component panel]\nlabel = Panel\nsource = License.txt\nas = Panel\ndestination = %%control_panels%%\nrestart = yes\nsystem = 7\ntypes = easy\n[upgrade]\nremove = %%extensions%%:Old\nkeep = %%apple_menu%%:Settings\n'; } > "$T/broken/hello.ini"
+./eup check "$T/broken" >/dev/null 2>"$T/err" && ok "special folders" || { bad "special folders"; cat "$T/err"; }
+{ cat examples/hello/hello.ini; printf '[component panel]\nlabel = Panel\nsource = License.txt\nas = Panel\ndestination = %%fonts%%\nsystem = 8\ntypes = easy\n'; } > "$T/broken/hello.ini"
+./eup check "$T/broken" >/dev/null 2>"$T/err"; grep -q 'hello.ini:[0-9]*: destination: %fonts% is not in this version' "$T/err" &&
+	grep -q 'hello.ini:[0-9]*: system: 6 (before System 7) or 7' "$T/err" && ok "special folder errors" || { bad "special folder errors"; cat "$T/err"; }
 printf '[installer]\nproduct = Caf\351\n' > "$T/latin1.ini"
 ./eup check "$T/latin1.ini" 2>"$T/err"; grep -q 'latin1.ini:2: A character that Mac Roman' "$T/err" && ok "not UTF-8" || { bad "not UTF-8"; cat "$T/err"; }
 

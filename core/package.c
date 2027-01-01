@@ -122,7 +122,7 @@ static int add(EupPackage *p, int k, PStr *names, int n, const EupStat *st, int 
     for (i = 0; i < p->nitems; i++) {
         Item *o = &p->items[i];
         EupPath a, b;
-        a.n = o->n; a.names = o->names; b.n = n; b.names = names;
+        a.root = b.root = EUP_ROOT_CHOSEN; a.n = o->n; a.names = o->names; b.n = n; b.names = names;
         if (eup_same_path(&a, &b)) {
             EupComp *om = &c->comps[o->comp];
             if (o->kind == EUP_FILE && (om->text != m->text || om->compress != m->compress || om->has_type != m->has_type ||
@@ -231,7 +231,7 @@ static void add_text(EupPackage *p, const EupPath *path, int line, const char *k
     }
 }
 
-/* Where an item goes, inside %chosen%, for finding two in the same place */
+/* Where an item goes, inside its root, for finding two in the same place */
 static int installed(EupPackage *p, const Item *it, int k, PStr *out)
 {
     const EupComp *m = &p->c->comps[k];
@@ -240,6 +240,19 @@ static int installed(EupPackage *p, const Item *it, int k, PStr *out)
     for (i = m->source.n; i < it->n - 1; i++) out[n++] = it->names[i];
     out[n++] = (PStr)it->name;
     return n;
+}
+
+/* Whether two things would be installed in the same place on some system. On System 6 the four special
+   folders are one folder, so they clash across roots too, unless one of the two is only for System 7. Two
+   components for different systems (system = 6 and system = 7) are never installed together. */
+static int clash(const EupComp *ma, const EupPath *a, const EupComp *mb, const EupPath *b)
+{
+    EupPath x = *a, y = *b;
+    if (ma->system && mb->system && ma->system != mb->system) return 0;
+    if (eup_same_path(a, b)) return 1;
+    if (a->root == EUP_ROOT_CHOSEN || b->root == EUP_ROOT_CHOSEN || ma->system == 7 || mb->system == 7) return 0;
+    x.root = y.root = EUP_ROOT_SYSTEM;
+    return eup_same_path(&x, &y);
 }
 
 int eup_pack_check(const EupPackIn *in, EupPackage **pack)
@@ -286,8 +299,10 @@ int eup_pack_check(const EupPackIn *in, EupPackage **pack)
         for (j = i + 1; j < p->nitems; j++) {
             if (p->items[i].kind == EUP_FOLDER && p->items[j].kind == EUP_FOLDER) continue;
             nb = installed(p, &p->items[j], p->items[j].comp, b);
+            pa.root = c->comps[p->items[i].comp].destination.root;
+            pb.root = c->comps[p->items[j].comp].destination.root;
             pa.n = na; pa.names = a; pb.n = nb; pb.names = b;
-            if (eup_same_path(&pa, &pb)) {
+            if (clash(&c->comps[p->items[i].comp], &pa, &c->comps[p->items[j].comp], &pb)) {
                 char x[200], y[200];
                 path_text(p->items[i].names, p->items[i].n, x, 90);
                 path_text(p->items[j].names, p->items[j].n, y, 90);

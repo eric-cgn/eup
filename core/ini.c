@@ -248,13 +248,13 @@ static int version(const char *v, unsigned char *vers)
 
 enum { SEC_NONE, SEC_INSTALLER, SEC_TYPE, SEC_COMPONENT, SEC_UPGRADE, SEC_LAYOUT, SEC_GROUP };
 
-static const char *const KEYS[][14] = {
+static const char *const KEYS[][16] = {
     { 0 },
     { "product", "version", "version_string", "title", "file", "output", "folder", "get_info", "creator", "icon", "description_screen",
       "license_screen", 0 },
     { "label", "description", "description_file", "custom", "remove_old", 0 },
     { "label", "group", "description", "source", "destination", "types", "checked", "type", "creator", "flags", "as",
-      "text", "compress", 0 },
+      "text", "compress", "restart", "system", 0 },
     { "remove", "keep", "detect", "require", 0 },
     { "window", "place", 0 },
     { "label", "selectable", 0 }
@@ -465,6 +465,12 @@ static void key_component(EupConfig *c, Parse *ps, int line, const char *k, char
     } else if (!strcmp(k, "as")) { if (!(m->as = eup_name(c, v, why))) why_err(c, line, k, why); }
     else if (!strcmp(k, "text")) yes_no_key(c, line, k, v, &m->text);
     else if (!strcmp(k, "compress")) yes_no_key(c, line, k, v, &m->compress);
+    else if (!strcmp(k, "restart")) yes_no_key(c, line, k, v, &m->restart);
+    else if (!strcmp(k, "system")) {
+        if (!strcmp(v, "6")) m->system = 6;
+        else if (!strcmp(v, "7")) m->system = 7;
+        else err(c, line, "system: 6 (before System 7) or 7 (System 7 or later)", NULL, NULL);
+    }
 }
 
 static void key_group(EupConfig *c, int line, const char *k, char *v)
@@ -483,13 +489,19 @@ static void key_upgrade(EupConfig *c, int line, const char *k, char *v)
         int remove = !strcmp(k, "remove"), i;
         EupPath p, *a;
         if (!eup_split_path(c, v, EUP_INSTALLED, &p, why)) { why_err(c, line, k, why); return; }
-        if (!p.n) { err(c, line, "%s: a name inside %%chosen%%, not %%chosen%% itself", k, NULL); return; }
+        if (!p.n && p.root == EUP_ROOT_CHOSEN) { err(c, line, "%s: a name inside %%chosen%%, not %%chosen%% itself", k, NULL); return; }
+        if (!p.n) { err(c, line, "%s: a name inside the folder, not the folder itself", k, NULL); return; }
         /* an installer never removes what it keeps */
         for (i = 0; i < (remove ? c->nkeep : c->nremove); i++) {
             const EupPath *r = remove ? &p : &c->remove[i], *kp = remove ? &c->keep[i] : &p;
             if (eup_path_in(r, kp)) {
                 char t[200];
                 int j, n = 0;
+                if (r->root) {
+                    const char *rn = eup_root_name(r->root);
+                    while (*rn && n < 40) t[n++] = *rn++;
+                    t[n++] = ':';
+                }
                 for (j = 0; j < r->n; j++) {        /* the removed path, as names */
                     int k = r->names[j][0];
                     if (n + k + 2 > (int)sizeof t) break;
