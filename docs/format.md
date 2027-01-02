@@ -47,10 +47,12 @@ A copy of the installer program, with:
 
 The installer finds a component's items by its `source`: the record whose path is the source (a
 file), or whose path is inside it (a folder's contents). It installs each at the component's
-`destination`, then the record's path after the source, with the installed name last. It reads
+`destination` (inside `%chosen%` or one of the startup disk's folders), then the record's path
+after the source, with the installed name last. It reads
 the payload with the File Manager 4K at a time and unpacks it as it goes, so neither side ever
 holds a whole file. Disk space needed is each fork rounded up to 1K; the progress bar counts
-unpacked bytes. Both are summed from the records.
+unpacked bytes. Both are summed from the records. The INI's `system` and `restart` keys are read
+from the INI in the installer, so the record format has no field for them.
 
 ## Building
 

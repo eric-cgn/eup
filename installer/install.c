@@ -24,7 +24,8 @@ enum { S_DESC, S_LICENSE, S_INSTALL };
 /* EUP's own strings: 'STR#' 128 */
 enum { STR_INSTALL = 1, STR_QUIT, STR_CHOOSE, STR_OK, STR_CONTINUE, STR_AGREE, STR_DISAGREE, STR_SPACE, STR_LOCATION,
        STR_ITEMS_GO, STR_INSTALL_IN, STR_INSTALLED, STR_CANCELED, STR_FAILED, STR_FOLDER_FAILED, STR_INSTALLING,
-       STR_REMOVING, STR_AGREE_NOTE, STR_K, STR_ABOUT, STR_IN_USE, STR_NOT_REPLACED, STR_REQUIRED };
+       STR_REMOVING, STR_AGREE_NOTE, STR_K, STR_ABOUT, STR_IN_USE, STR_NOT_REPLACED, STR_REQUIRED, STR_RESTARTED, STR_RESTART,
+       STR_STARTUP_ROOM };
 
 enum { PIECE = 4096 };              /* the payload is read this much at a time */
 
@@ -177,6 +178,7 @@ typedef struct {
     EupRecord rec;
     Point loc;              /* where its icon goes in the folder's window, if place */
     char place;
+    char special;           /* goes into a special folder: an old file's place in the window is kept */
     long at, polled;        /* where in the stream the next piece begins, and where Cancel was last looked for */
     short df, rf;
     char opened;
@@ -184,7 +186,84 @@ typedef struct {
 } Out;
 
 static short place_vref;    /* the install folder: volume and directory */
-static long place_dir;
+static long place_dir;      /* 0 if the folder isn't there and nothing goes into it */
+
+/* The special folders (EUP_ROOT_SYSTEM on), on the startup disk: found when they're needed */
+static Boolean sys7;                /* System 7 or later */
+static Boolean has_find_folder;
+static short sys_vol;               /* the startup volume, and the blessed folder on it */
+static long sys_blessed;
+static short root_vref[EUP_ROOTS];
+static long root_dir[EUP_ROOTS];
+static Boolean root_ok[EUP_ROOTS];
+
+static short rvref(int root) { return root ? root_vref[root] : place_vref; }
+static long rdir(int root) { return root ? root_dir[root] : place_dir; }
+
+/* The startup volume (its real volume number) and the System Folder on it, the blessed folder: the first of
+   the volume's Finder words (Inside Macintosh IV, File Manager: ioVFndrInfo). All four special folders are
+   this on System 6, which has no FindFolder. */
+static void find_startup(short sysVRefNum)
+{
+    HParamBlockRec pb;
+    Str255 vn;
+    memset(&pb, 0, sizeof pb);
+    pb.volumeParam.ioNamePtr = vn;
+    pb.volumeParam.ioVRefNum = sysVRefNum;
+    if (PBHGetVInfoSync(&pb) == noErr) {
+        sys_vol = pb.volumeParam.ioVRefNum;
+        sys_blessed = pb.volumeParam.ioVFndrInfo[0];
+        if (!sys_blessed) sys_blessed = 2;
+    } else {
+        sys_vol = sysVRefNum;
+        sys_blessed = 2;
+    }
+    if (sys7) {
+        long r;
+        has_find_folder = Gestalt(gestaltFindFolderAttr, &r) == noErr && (r & 1);
+    }
+}
+
+enum { ON_SYSTEM_DISK = -32768 };
+
+/* A special folder, found (and, with create, made if it's missing, as FindFolder does). The four are the
+   System Folder without FindFolder, which is System 6. */
+static OSErr root_find(int root, Boolean create)
+{
+    static const OSType KIND[EUP_ROOTS] = { 0, kSystemFolderType, kControlPanelFolderType, kExtensionFolderType,
+                                            kAppleMenuFolderType };
+    OSErr err;
+    short v;
+    long d;
+    if (!root) return place_dir ? noErr : fnfErr;
+    if (root_ok[root]) return noErr;
+    if (has_find_folder && root != EUP_ROOT_SYSTEM) {
+        if ((err = FindFolder(ON_SYSTEM_DISK, KIND[root], create, &v, &d)) != noErr) return err;
+    } else {
+        v = sys_vol;
+        d = sys_blessed;
+    }
+    root_vref[root] = v;
+    root_dir[root] = d;
+    root_ok[root] = true;
+    return noErr;
+}
+
+/* Whether a path under the keep or remove list of one root is in a path of another: on System 6 the four
+   special folders are one folder */
+static Boolean path_under(const EupPath *a, const EupPath *b)
+{
+    EupPath x = *a, y = *b;
+    if (!sys7 && x.root && y.root) x.root = y.root = EUP_ROOT_SYSTEM;
+    return eup_path_in(&x, &y);
+}
+
+/* Whether component k is for the system that's running (system = 6 or 7) */
+static Boolean applies(short k)
+{
+    short s = (short)cfg.comps[k].system;
+    return s == 0 || (s == 7) == sys7;
+}
 
 static void put_folder(short vref, long parent, ConstStr255Param name, const Point *loc, const Rect *window, Boolean made);
 
@@ -363,9 +442,10 @@ static OSErr begin_file(Out *o)
    can be renamed but not deleted, so one opened since the install began is found here.) */
 static OSErr end_file(Out *o, Boolean whole)
 {
-    HParamBlockRec h;
+    HParamBlockRec h, was;
     Str255 old;
     OSErr err;
+    Boolean keep_spot = false;
     short v = o->vref;
     long d = o->dir;
     if (o->df) close_fork(o->df);
@@ -373,8 +453,15 @@ static OSErr end_file(Out *o, Boolean whole)
     o->df = o->rf = 0;
     if (!o->opened) return noErr;
     if (!whole) { remove_file(v, d, o->tmp); return noErr; }
-    /* "inited" off so the Finder places it */
+    /* "inited" off so the Finder places it; in a special folder, a file that's replaced keeps its place */
     memset(&h, 0, sizeof h);
+    memset(&was, 0, sizeof was);
+    if (o->special && what_is(v, d, o->name) == 1) {
+        was.fileParam.ioNamePtr = o->name;
+        was.fileParam.ioVRefNum = v;
+        was.fileParam.ioDirID = d;
+        if (PBHGetFInfoSync(&was) == noErr) keep_spot = true;
+    }
     h.fileParam.ioNamePtr = o->tmp;
     h.fileParam.ioVRefNum = o->vref;
     h.fileParam.ioDirID = o->dir;
@@ -388,6 +475,10 @@ static OSErr end_file(Out *o, Boolean whole)
         if (o->place) {         /* "inited" on, so the Finder keeps the place */
             h.fileParam.ioFlFndrInfo.fdFlags |= 0x0100;
             h.fileParam.ioFlFndrInfo.fdLocation = o->loc;
+        } else if (keep_spot) {
+            h.fileParam.ioFlFndrInfo.fdFlags |= was.fileParam.ioFlFndrInfo.fdFlags & 0x0100;
+            h.fileParam.ioFlFndrInfo.fdLocation = was.fileParam.ioFlFndrInfo.fdLocation;
+            h.fileParam.ioFlFndrInfo.fdFldr = was.fileParam.ioFlFndrInfo.fdFldr;
         }
         PBHSetFInfoSync(&h);
     }
@@ -552,6 +643,9 @@ static Boolean dialog_event(EventRecord *e, DialogPtr d, Filter filt, short *ite
         }
         if (FrontWindow() != (WindowPtr)d) return false;
         break;
+    case kHighLevelEvent:
+        AEProcessAppleEvent(e);
+        return false;
     case osEvt:
         if (((e->message >> 24) & 0xFF) == suspend_resume) {
             Boolean on = (e->message & resume_flag) != 0;
@@ -582,13 +676,81 @@ static Boolean next_item(DialogPtr d, Filter filt, short *item)
 
 /* ---- the progress window, and Cancel: a click on the button, Escape, Command-period, or Quit ---- */
 
+/* ---- Apple events: the Finder's Restart and Shut Down ask every application to quit, this one too ---- */
+
+static pascal OSErr ae_quit(const AppleEvent *ev, AppleEvent *reply, long ref)
+{
+    (void)ev; (void)reply; (void)ref;
+    quit_asked = true;              /* at once, or as a Cancel while installing */
+    return noErr;
+}
+
+static pascal OSErr ae_ignore(const AppleEvent *ev, AppleEvent *reply, long ref)
+{
+    (void)ev; (void)reply; (void)ref;
+    return noErr;
+}
+
+static Boolean has_apple_events;
+
+static void install_apple_events(void)
+{
+    long r;
+    if (!sys7 || Gestalt(gestaltAppleEventsAttr, &r) != noErr || !(r & 1)) return;
+    has_apple_events = true;
+    AEInstallEventHandler(kCoreEventClass, kAEOpenApplication, NewAEEventHandlerUPP(ae_ignore), 0, false);
+    AEInstallEventHandler(kCoreEventClass, kAEOpenDocuments, NewAEEventHandlerUPP(ae_ignore), 0, false);
+    AEInstallEventHandler(kCoreEventClass, kAEPrintDocuments, NewAEEventHandlerUPP(ae_ignore), 0, false);
+    AEInstallEventHandler(kCoreEventClass, kAEQuitApplication, NewAEEventHandlerUPP(ae_quit), 0, false);
+}
+
+/* Asks the Finder to restart: it asks each application to quit first (unsaved work gets its dialog), then
+   restarts. The Finder's address is its signature, MACS. Its Restart event is the Finder suite's, class FNDR.
+   If the Finder says it can't, or there's no Finder to answer, this returns an error. If it says nothing for
+   two seconds, it's busy asking the other applications to quit, and that's taken as done. */
+static OSErr finder_restart(void)
+{
+    AEDesc target, ev, reply;
+    OSType sig = 'MACS';
+    OSErr err;
+    short n = 0;
+    DescType got;
+    Size size;
+    if ((err = AECreateDesc(typeApplSignature, &sig, sizeof sig, &target)) != noErr) return err;
+    err = AECreateAppleEvent('FNDR', 'rest', &target, kAutoGenerateReturnID, kAnyTransactionID, &ev);
+    AEDisposeDesc(&target);
+    if (err != noErr) return err;
+    err = AESend(&ev, &reply, kAEWaitReply | kAEAlwaysInteract, kAENormalPriority, 120, NULL, NULL);
+    AEDisposeDesc(&ev);
+    if (err == errAETimeout) return noErr;
+    if (err == noErr) {
+        if (AEGetParamPtr(&reply, keyErrorNumber, 'shor', &got, (Ptr)&n, sizeof n, &size) == noErr && n != 0) err = n;
+        AEDisposeDesc(&reply);
+    }
+    return err;
+}
+
+/* Restart the Mac. The payload is closed and the volumes are flushed first. With System 7's Finder it asks the
+   Finder, which lets other applications save their work: this returns, and the Finder then quits this program
+   (ae_quit). Otherwise the Shutdown Manager restarts at once. */
+static void restart_now(void)
+{
+    if (payload) close_fork(payload);
+    payload = 0;
+    FlushVol(NULL, place_vref);
+    if (sys_vol != place_vref) FlushVol(NULL, sys_vol);
+    if (has_apple_events && finder_restart() == noErr) return;
+    ShutDwnStart();
+}
+
 static DialogPtr prog_dlg;
-static ControlHandle c_primary, c_cancel;
+static ControlHandle c_primary, c_cancel, c_quit2;
 static Rect prog_bar;
 static long prog_total, prog_done;            /* bytes of the files to write, and done */
 static short prog_drawn;                      /* pixels of the bar filled in */
 static Str255 prog_line;
 static Boolean prog_over;                     /* the end: the message and one button, no bar */
+static Boolean prog_wrap;                     /* the end message goes on two lines if it is too wide */
 
 /* The bar moves with every piece that comes out of the decompressor */
 static void prog_add(long n)
@@ -773,25 +935,30 @@ static void size_window(short vref, long dir, Boolean made)
     put_folder(vref, c.dirInfo.ioDrParID, name, made && free_place(vref, c.dirInfo.ioDrParID, &loc) ? &loc : NULL, &r, false);
 }
 
-/* Into a folder, made if need be, on the way down from the install folder; a folder there gets its place */
-static OSErr into(long *dir, ConstStr255Param name)
+/* Into a folder, made if need be, on the way down from the root (the install folder or a special folder); a
+   folder there in the install folder gets its place, and nothing in a special folder is placed or changed */
+static OSErr into(int root, long *dir, ConstStr255Param name)
 {
     long parent = *dir;
     Point loc;
-    OSErr err = dir_of(place_vref, parent, name, dir);
-    if (!err && parent == place_dir && place_of(name, &loc)) put_folder(place_vref, parent, name, &loc, NULL, false);
+    OSErr err = dir_of(rvref(root), parent, name, dir);
+    if (!err && !root && parent == place_dir && place_of(name, &loc)) put_folder(place_vref, parent, name, &loc, NULL, false);
     return err;
 }
 
-/* Whether the file name in folder dir is one the INI says to keep, and it's there */
-static Boolean kept(long dir, ConstStr255Param name)
+/* Whether the file name in folder dir on volume vref is one the INI says to keep, and it's there. A keep path
+   is looked for in its own root, so on System 6 the four special folders are found to be one. */
+static Boolean kept(short vref, long dir, ConstStr255Param name)
 {
     short i, j;
     for (i = 0; i < cfg.nkeep; i++) {
         const EupPath *kp = &cfg.keep[i];
-        long kd = place_dir;
-        for (j = 0; j < kp->n - 1 && find_dir(place_vref, kd, kp->names[j], &kd) == noErr; j++) ;
-        if (j == kp->n - 1 && kd == dir && eup_same_name(kp->names[kp->n - 1], name) && what_is(place_vref, dir, name) == 1)
+        long kd;
+        if (root_find(kp->root, false) != noErr) continue;
+        kd = rdir(kp->root);
+        for (j = 0; j < kp->n - 1 && find_dir(rvref(kp->root), kd, kp->names[j], &kd) == noErr; j++) ;
+        if (j == kp->n - 1 && kd == dir && rvref(kp->root) == vref && eup_same_name(kp->names[kp->n - 1], name) &&
+            what_is(vref, dir, name) == 1)
             return true;
     }
     return false;
@@ -803,26 +970,29 @@ static OSErr install_record(short k, short index)
     const EupComp *m = &cfg.comps[k];
     const unsigned char *rest;
     unsigned char *buf;
-    long dir = place_dir, at;
+    long dir, at;
     int nrest;
-    short i;
+    int i;
     OSErr err = noErr;
     Out o;
     memset(&o, 0, sizeof o);
     eup_record_read(rec_at[index], &o.rec);
     eup_record_under(&o.rec, &m->source, &rest, &nrest);
-    for (i = 0; i < m->destination.n; i++) if ((err = into(&dir, m->destination.names[i])) != noErr) return err;
-    for (i = 0; i < nrest - 1; i++, rest += 1 + rest[0]) if ((err = into(&dir, rest)) != noErr) return err;
-    if (o.rec.kind == EUP_REC_FOLDER) return into(&dir, o.rec.name);
-    if (kept(dir, o.rec.name)) {
+    int root = m->destination.root;
+    dir = rdir(root);
+    for (i = 0; i < m->destination.n; i++) if ((err = into(root, &dir, m->destination.names[i])) != noErr) return err;
+    for (i = 0; i < nrest - 1; i++, rest += 1 + rest[0]) if ((err = into(root, &dir, rest)) != noErr) return err;
+    if (o.rec.kind == EUP_REC_FOLDER) return into(root, &dir, o.rec.name);
+    if (kept(rvref(root), dir, o.rec.name)) {
         prog_add((long)(o.rec.dlen + o.rec.rlen));
         return noErr;
     }
-    o.vref = place_vref;
+    o.vref = rvref(root);
     o.dir = dir;
+    o.special = root != EUP_ROOT_CHOSEN;
     pcopy(o.name, o.rec.name);
     o.polled = -4096;
-    if (dir == place_dir && place_of(o.name, &o.loc)) o.place = 1;
+    if (!root && dir == place_dir && place_of(o.name, &o.loc)) o.place = 1;
     if (!(buf = (unsigned char *)NewPtr(PIECE))) return memFullErr;
     if ((o.err = begin_file(&o)) == noErr) {
         void *z = NULL;
@@ -1000,6 +1170,7 @@ static long place_parent, place_found;   /* or an existing install's own folder 
 static Str255 place_name, place_vol_name;
 static short mode;                  /* the install type shown */
 static long avail_k, need_k;
+static Boolean startup_full;        /* the startup disk, when it is not the chosen one, lacks room for its part */
 static short sel = -1, top;         /* the selected row (an item, or -1), and the first row shown */
 static MenuHandle popup;
 static Rect w2_popup, w2_box, w2_list;
@@ -1007,9 +1178,11 @@ static ControlHandle w2_bar;
 
 #define CUSTOM (cfg.types[mode].custom)
 
+/* Whether the type t installs component k here: it names the type, and is for this system */
 static Boolean in_type(short k, short t)
 {
     short j;
+    if (!applies(k)) return false;
     for (j = 0; j < cfg.comps[k].ntypes; j++) if (cfg.comps[k].types[j] == t) return true;
     return false;
 }
@@ -1021,24 +1194,42 @@ static Boolean wanted(short k)
     return CUSTOM ? comps[k].checked : true;
 }
 
-/* The disk's free space and what's picked needs; Install is dim if nothing is picked or there's no room */
-static void count_space(void)
+/* A disk's free space, in K, and its real volume number; false if it can't be read */
+static Boolean volume_space(short vref, long *avail, short *real, Str255 name)
 {
     HParamBlockRec pb;
     Str255 vn;
-    long need = 0;
-    short i;
-    Boolean any = false;
-    for (i = 0; i < cfg.ncomps; i++) if (wanted(i)) { need += comps[i].disk; any = true; }
     memset(&pb, 0, sizeof pb);
     pb.volumeParam.ioNamePtr = vn;
-    pb.volumeParam.ioVRefNum = place_vol;
-    if (PBHGetVInfoSync(&pb) == noErr) {
-        avail_k = ((long)(unsigned short)pb.volumeParam.ioVFrBlk * (pb.volumeParam.ioVAlBlkSiz / 512)) / 2;
-        pcopy(place_vol_name, vn);
+    pb.volumeParam.ioVRefNum = vref;
+    if (PBHGetVInfoSync(&pb) != noErr) return false;
+    *avail = ((long)(unsigned short)pb.volumeParam.ioVFrBlk * (pb.volumeParam.ioVAlBlkSiz / 512)) / 2;
+    if (real) *real = pb.volumeParam.ioVRefNum;
+    if (name) pcopy(name, vn);
+    return true;
+}
+
+/* The disk's free space and what's picked needs; Install is dim if nothing is picked or there's no room. What
+   goes into the special folders needs room on the startup disk, and what goes into the install folder on its
+   disk; the line shows the install folder's disk, with both added when they're one disk. */
+static void count_space(void)
+{
+    long need = 0, need_sys = 0, sys_avail;
+    short real = 0, sys_real = 0;
+    int i;
+    Boolean any = false;
+    startup_full = false;
+    for (i = 0; i < cfg.ncomps; i++)
+        if (wanted(i)) {
+            if (cfg.comps[i].destination.root) need_sys += comps[i].disk; else need += comps[i].disk;
+            any = true;
+        }
+    if (volume_space(place_vol, &avail_k, &real, place_vol_name) && need_sys && volume_space(sys_vol, &sys_avail, &sys_real, NULL)) {
+        if (sys_real == real) need += need_sys;         /* one disk: the needs add up */
+        else startup_full = (need_sys + 1023) / 1024 > sys_avail;
     }
     need_k = (need + 1023) / 1024;
-    if (stage == S_INSTALL) HiliteControl(c_primary, any && need_k <= avail_k ? 0 : 255);
+    if (stage == S_INSTALL) HiliteControl(c_primary, any && !startup_full && need_k <= avail_k ? 0 : 255);
 }
 
 static void folder_name(Str255 n)
@@ -1160,6 +1351,11 @@ static void draw_install(void)
     fmt(s, STR_SPACE, a, b);
     MoveTo(w2_box.left, w2_box.bottom + 30);
     DrawString(s);
+    if (startup_full) {                 /* why Install is dim: the line above is about the chosen disk */
+        GetIndString(s, 128, STR_STARTUP_ROOM);
+        MoveTo(w2_box.left, w2_box.bottom + 44);
+        DrawString(s);
+    }
     SetRect(&frame, w2_box.left, w2_box.bottom + 58, 428, w2_box.bottom + 90);      /* where it goes */
     FrameRect(&frame);
     big_font();
@@ -1336,8 +1532,6 @@ static pascal short choose_hook7(short item, DialogPtr d, void *data)
     return choose_hook(item, d);
 }
 
-static Boolean sys7;                /* System 7 or later: its Standard File */
-
 static void choose_place(void)
 {
     SFReply reply;
@@ -1401,9 +1595,24 @@ static Boolean place_made;          /* the install folder is new */
 
 static OSErr resolve_place(void)
 {
+    int i;
+    OSErr err;
+    Boolean needed = false;
     place_vref = place_vol;
+    place_dir = 0;
     place_made = false;
+    /* the special folders the chosen components go into, made if they're missing; the others are found if they're
+       there, for remove and keep */
+    for (i = 0; i < cfg.ncomps; i++)
+        if (wanted(i)) {
+            if (!cfg.comps[i].destination.root) needed = true;
+            else if ((err = root_find(cfg.comps[i].destination.root, true)) != noErr) return err;
+        }
     if (place_found) { place_dir = place_found; return noErr; }
+    if (!needed) {      /* nothing goes into the install folder: it's used if it's there, and not made */
+        if (find_dir(place_vol, place_parent, place_name, &place_dir) != noErr) place_dir = 0;
+        return noErr;
+    }
     place_made = what_is(place_vol, place_parent, place_name) == 0;
     return dir_of(place_vol, place_parent, place_name, &place_dir);
 }
@@ -1422,11 +1631,15 @@ static void open_progress(void)
     SetWTitle(prog_dlg, cfg.title);
     GetDialogItem(prog_dlg, 1, &type, &h, &r);
     c_cancel = (ControlHandle)h;
-    GetDialogItem(prog_dlg, 2, &type, &h, &r);
-    SetDialogItem(prog_dlg, 2, type, (Handle)(UserItemUPP)prog_draw, &r);
+    GetDialogItem(prog_dlg, 2, &type, &h, &r);      /* a second button, for the restart ending only */
+    c_quit2 = (ControlHandle)h;
+    HideControl(c_quit2);
+    GetDialogItem(prog_dlg, 3, &type, &h, &r);      /* the user item covers the window, so it goes after the buttons */
+    SetDialogItem(prog_dlg, 3, type, (Handle)(UserItemUPP)prog_draw, &r);
     SetRect(&prog_bar, 12, 44, 288, 60);
     prog_line[0] = 0;
     prog_over = false;
+    prog_wrap = false;
     prog_drawn = 0;
     ShowWindow(prog_dlg);
     SetPort(prog_dlg);
@@ -1452,17 +1665,29 @@ static void prog_center(ConstStr255Param t, short v)
 }
 
 /* The line; at the end, a return in it makes two */
-static void prog_text(ConstStr255Param t)
+static void prog_text(ConstStr255Param text)
 {
     Rect r;
     GrafPtr save;
-    Str255 a;
+    Str255 a, wrapped;
+    ConstStr255Param t = text;
     short i;
     GetPort(&save);
     SetPort(prog_dlg);
     SetRect(&r, 12, 12, 288, prog_over ? 50 : 42);    /* above the bar, which starts at 44 */
     EraseRect(&r);
     big_font();
+    if (prog_over && prog_wrap && StringWidth(text) > 276) {   /* two lines, broken at the last space that fits */
+        short brk = 0;
+        pcopy(wrapped, text);
+        for (i = 1; i <= wrapped[0]; i++)
+            if (wrapped[i] == ' ') {
+                a[0] = (unsigned char)(i - 1);
+                memcpy(a + 1, wrapped + 1, a[0]);
+                if (StringWidth(a) <= 276) brk = i;
+            }
+        if (brk) { wrapped[brk] = '\r'; t = wrapped; }
+    }
     for (i = 1; i <= t[0] && t[i] != '\r'; i++) ;
     if (prog_over && i <= t[0]) {
         a[0] = (unsigned char)(i - 1);
@@ -1472,7 +1697,7 @@ static void prog_text(ConstStr255Param t)
         memcpy(a + 1, t + i + 1, a[0]);
         prog_center(a, 46);
     } else prog_center(t, prog_over ? 42 : 28);
-    if (t != prog_line) pcopy(prog_line, t);
+    if (text != prog_line) pcopy(prog_line, text);
     SetPort(save);
 }
 
@@ -1505,10 +1730,35 @@ static void prog_finish(ConstStr255Param text, short button)
     r = prog_dlg->portRect;
     EraseRect(&r);
     pcopy(prog_line, text);
-    prog_draw(prog_dlg, 2);
+    prog_draw(prog_dlg, 3);
     busy = false;
     InitCursor();
     while (next_item(prog_dlg, prog_filter, &item) && item != 1) ;
+}
+
+/* The end of an install that needs a restart: Restart and Quit. Restart goes on waiting if it only asked the
+   Finder, so another application can cancel it. */
+static void prog_finish_restart(ConstStr255Param text)
+{
+    short item;
+    Rect r;
+    Str255 t;
+    GetIndString(t, 128, STR_RESTART);
+    SetControlTitle(c_cancel, t);
+    GetIndString(t, 128, STR_QUIT);
+    SetControlTitle(c_quit2, t);
+    prog_over = true;
+    prog_wrap = true;
+    SetPort(prog_dlg);
+    r = prog_dlg->portRect;
+    EraseRect(&r);
+    ShowControl(c_quit2);
+    pcopy(prog_line, text);
+    prog_draw(prog_dlg, 3);
+    busy = false;
+    InitCursor();
+    while (next_item(prog_dlg, prog_filter, &item) && item != 2)
+        if (item == 1) restart_now();
 }
 
 static void close_progress(void)
@@ -1523,12 +1773,16 @@ static Boolean removing;
 
 static OSErr retire(const EupPath *p)
 {
-    short k;
-    long dir = place_dir;
-    for (k = 0; k < cfg.nkeep; k++) if (eup_path_in(p, &cfg.keep[k])) return noErr;
-    for (k = 0; k < p->n - 1; k++) if (find_dir(place_vref, dir, p->names[k], &dir) != noErr) return noErr;
-    if (!what_is(place_vref, dir, p->names[p->n - 1])) return noErr;
-    if (is_open(place_vref, dir, p->names[p->n - 1])) return fBsyErr;
+    int k;
+    long dir;
+    short vref;
+    for (k = 0; k < cfg.nkeep; k++) if (path_under(p, &cfg.keep[k])) return noErr;
+    if (root_find(p->root, false) != noErr) return noErr;
+    vref = rvref(p->root);
+    dir = rdir(p->root);
+    for (k = 0; k < p->n - 1; k++) if (find_dir(vref, dir, p->names[k], &dir) != noErr) return noErr;
+    if (!what_is(vref, dir, p->names[p->n - 1])) return noErr;
+    if (is_open(vref, dir, p->names[p->n - 1])) return fBsyErr;
     if (poll_cancel()) return userCanceledErr;
     if (!removing) {
         Str255 s;
@@ -1536,7 +1790,7 @@ static OSErr retire(const EupPath *p)
         GetIndString(s, 128, STR_REMOVING);
         prog_text(s);
     }
-    remove_file(place_vref, dir, p->names[p->n - 1]);
+    remove_file(vref, dir, p->names[p->n - 1]);
     return noErr;
 }
 
@@ -1547,11 +1801,12 @@ static OSErr preflight(void)
     if (cfg.types[mode].remove_old)
         for (i = 0; i < cfg.nremove; i++) {
             const EupPath *p = &cfg.remove[i];
-            long dir = place_dir;
-            for (k = 0; k < cfg.nkeep && !eup_path_in(p, &cfg.keep[k]); k++) ;
-            if (k < cfg.nkeep) continue;
-            for (j = 0; j < p->n - 1 && find_dir(place_vref, dir, p->names[j], &dir) == noErr; j++) ;
-            if (j == p->n - 1 && is_open(place_vref, dir, p->names[j])) return fBsyErr;
+            long dir;
+            for (k = 0; k < cfg.nkeep && !path_under(p, &cfg.keep[k]); k++) ;
+            if (k < cfg.nkeep || root_find(p->root, false) != noErr) continue;
+            dir = rdir(p->root);
+            for (j = 0; j < p->n - 1 && find_dir(rvref(p->root), dir, p->names[j], &dir) == noErr; j++) ;
+            if (j == p->n - 1 && is_open(rvref(p->root), dir, p->names[j])) return fBsyErr;
         }
     for (i = 0; i < cfg.ncomps; i++) {
         const EupComp *m = &cfg.comps[i];
@@ -1559,16 +1814,20 @@ static OSErr preflight(void)
         for (k = 0; k < comps[i].n; k++) {
             EupRecord r;
             const unsigned char *rest;
-            int nrest;
-            long dir = place_dir;
+            int nrest, root = m->destination.root;
+            long dir;
+            short vref;
             eup_record_read(rec_at[comps[i].recs[k]], &r);
             if (r.kind == EUP_REC_FOLDER) continue;
             eup_record_under(&r, &m->source, &rest, &nrest);
-            for (j = 0; j < m->destination.n && find_dir(place_vref, dir, m->destination.names[j], &dir) == noErr; j++) ;
+            if (root_find(root, false) != noErr) continue;        /* not there yet: nothing to be open */
+            vref = rvref(root);
+            dir = rdir(root);
+            for (j = 0; j < m->destination.n && find_dir(vref, dir, m->destination.names[j], &dir) == noErr; j++) ;
             if (j < m->destination.n) continue;
-            for (j = 0; j < nrest - 1 && find_dir(place_vref, dir, rest, &dir) == noErr; j++, rest += 1 + rest[0]) ;
+            for (j = 0; j < nrest - 1 && find_dir(vref, dir, rest, &dir) == noErr; j++, rest += 1 + rest[0]) ;
             if (j < nrest - 1) continue;
-            if (!kept(dir, r.name) && is_open(place_vref, dir, r.name)) return fBsyErr;
+            if (!kept(vref, dir, r.name) && is_open(vref, dir, r.name)) return fBsyErr;
         }
     }
     return noErr;
@@ -1578,7 +1837,7 @@ static OSErr run_install(void)
 {
     short i, k;
     OSErr err = noErr;
-    size_window(place_vref, place_dir, place_made);
+    if (place_dir) size_window(place_vref, place_dir, place_made);
     removing = false;
     prog_done = 0;
     prog_drawn = 0;
@@ -1590,15 +1849,17 @@ static OSErr run_install(void)
     if (err) return err;
     for (i = 0; i < cfg.ncomps && !err; i++) {
         Str255 s;
-        long dir = place_dir;
+        int root = cfg.comps[i].destination.root;
+        long dir = rdir(root);
         if (!wanted(i)) continue;
         if (poll_cancel()) return userCanceledErr;
         fmt(s, STR_INSTALLING, cfg.comps[i].label, NULL);
         prog_text(s);
-        for (k = 0; k < cfg.comps[i].destination.n && !err; k++) err = into(&dir, cfg.comps[i].destination.names[k]);
+        for (k = 0; k < cfg.comps[i].destination.n && !err; k++) err = into(root, &dir, cfg.comps[i].destination.names[k]);
         for (k = 0; k < comps[i].n && !err; k++) err = install_record(i, comps[i].recs[k]);
     }
     FlushVol(NULL, place_vref);
+    if (sys_vol != place_vref) FlushVol(NULL, sys_vol);
     return err;
 }
 
@@ -1716,6 +1977,8 @@ int main(void)
     /* the choices */
     SysEnvirons(1, &env);
     sys7 = env.systemVersion >= 0x0700;
+    find_startup(env.sysVRefNum);
+    install_apple_events();
     place_vol = env.sysVRefNum;
     place_parent = 2;
     place_found = 0;
@@ -1789,14 +2052,21 @@ int main(void)
                     prog_finish(s, STR_OK);
                     back_to_choices(d);
                 } else {
-                    fmt(s, STR_INSTALLED, cfg.product, NULL);
-                    prog_finish(s, STR_QUIT);
+                    Boolean restart = false;
+                    for (i = 0; i < cfg.ncomps; i++) if (wanted(i) && cfg.comps[i].restart) restart = true;
+                    if (restart) {
+                        fmt(s, STR_RESTARTED, cfg.product, NULL);
+                        prog_finish_restart(s);
+                    } else {
+                        fmt(s, STR_INSTALLED, cfg.product, NULL);
+                        prog_finish(s, STR_QUIT);
+                    }
                     close_progress();
                     done = true;
                 }
             }
         }
     }
-    close_fork(payload);        /* System 6 leaves a file open when the program quits: the Finder would find it busy */
+    if (payload) close_fork(payload);        /* System 6 leaves a file open when the program quits: the Finder would find it busy */
     return 0;
 }

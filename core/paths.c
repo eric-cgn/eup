@@ -79,10 +79,14 @@ int eup_same_name(const unsigned char *a, const unsigned char *b)
     return 1;
 }
 
+static const char *const ROOTS[EUP_ROOTS] = { "%chosen%", "%system_folder%", "%control_panels%", "%extensions%", "%apple_menu%" };
+
+const char *eup_root_name(int root) { return ROOTS[root]; }
+
 int eup_same_path(const EupPath *a, const EupPath *b)
 {
     int i;
-    if (a->n != b->n) return 0;
+    if (a->root != b->root || a->n != b->n) return 0;
     for (i = 0; i < a->n; i++) if (!eup_same_name(a->names[i], b->names[i])) return 0;
     return 1;
 }
@@ -90,7 +94,7 @@ int eup_same_path(const EupPath *a, const EupPath *b)
 int eup_path_in(const EupPath *a, const EupPath *b)
 {
     int i;
-    if (a->n < b->n) return 0;
+    if (a->root != b->root || a->n < b->n) return 0;
     for (i = 0; i < b->n; i++) if (!eup_same_name(a->names[i], b->names[i])) return 0;
     return 1;
 }
@@ -124,8 +128,7 @@ PStr eup_name(EupConfig *c, const char *s, char *why)
 }
 
 /* The substitutions of later versions, refused by name */
-static const char *const LATER[] = { "%system_folder%", "%extensions%", "%control_panels%", "%preferences%", "%fonts%",
-                                     "%apple_menu%", "%startup_items%", "%system_file%", 0 };
+static const char *const LATER[] = { "%preferences%", "%fonts%", "%startup_items%", "%system_file%", 0 };
 
 int eup_split_path(EupConfig *c, const char *s, int kind, EupPath *out, char *why)
 {
@@ -134,20 +137,23 @@ int eup_split_path(EupConfig *c, const char *s, int kind, EupPath *out, char *wh
     PStr names[64];
     out->n = 0;
     out->names = NULL;
+    out->root = EUP_ROOT_CHOSEN;
     if (kind == EUP_INSTALLED && p[0] == '%' && p[1] != '%') {
         const char *e = strchr(p + 1, '%');
-        if (e && e - p == 7 && !memcmp(p, "%chosen", 7)) {
+        char sub[64];
+        int k = e ? (int)(e - p + 1) : len, r;
+        if (k > 63) k = 63;
+        memcpy(sub, p, k);
+        sub[k] = 0;
+        for (r = 0; r < EUP_ROOTS && strcmp(sub, ROOTS[r]); r++) ;
+        if (r < EUP_ROOTS) {
+            out->root = r;
             p = e + 1;
-            if (*p && *p != ':') { eup_fmt(why, "a colon goes after %%chosen%%", NULL, NULL); return 0; }
+            if (*p && *p != ':') { eup_fmt(why, "a colon goes after %s", sub, NULL); return 0; }
         } else {
-            char sub[64];
-            int k = e ? (int)(e - p + 1) : len;
-            if (k > 63) k = 63;
-            memcpy(sub, p, k);
-            sub[k] = 0;
             for (i = 0; LATER[i]; i++)
-                if (!strcmp(sub, LATER[i])) { eup_fmt(why, "%s is not in this version of EUP: everything goes inside %%chosen%%", sub, NULL); return 0; }
-            eup_fmt(why, "%s is not a substitution (the only one is %%chosen%%)", sub, NULL);
+                if (!strcmp(sub, LATER[i])) { eup_fmt(why, "%s is not in this version of EUP: use %%chosen%%, %%system_folder%%, %%control_panels%%, %%extensions%%, or %%apple_menu%%", sub, NULL); return 0; }
+            eup_fmt(why, "%s is not a substitution (they are %%chosen%%, %%system_folder%%, %%control_panels%%, %%extensions%%, and %%apple_menu%%)", sub, NULL);
             return 0;
         }
     } else if (kind == EUP_INSTALLED && p[0] != ':' && strchr(p, ':')) {
@@ -157,7 +163,7 @@ int eup_split_path(EupConfig *c, const char *s, int kind, EupPath *out, char *wh
     if (*p == ':') p++;
     if (!*p) {
         if (kind == EUP_SOURCE) { eup_fmt(why, "no file or folder named", NULL, NULL); return 0; }
-        return 1;       /* %chosen% itself */
+        return 1;       /* the root itself */
     }
     len = (int)strlen(p);
     if (p[len - 1] == ':') len--;           /* a folder's path may end in a colon */
