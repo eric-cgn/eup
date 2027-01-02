@@ -972,7 +972,7 @@ static OSErr install_record(short k, short index)
     unsigned char *buf;
     long dir, at;
     int nrest;
-    short i;
+    int i;
     OSErr err = noErr;
     Out o;
     memset(&o, 0, sizeof o);
@@ -1215,7 +1215,8 @@ static Boolean volume_space(short vref, long *avail, short *real, Str255 name)
 static void count_space(void)
 {
     long need = 0, need_sys = 0, sys_avail;
-    short i, real = 0, sys_real = 0;
+    short real = 0, sys_real = 0;
+    int i;
     Boolean any = false;
     startup_full = false;
     for (i = 0; i < cfg.ncomps; i++)
@@ -1594,7 +1595,7 @@ static Boolean place_made;          /* the install folder is new */
 
 static OSErr resolve_place(void)
 {
-    short i;
+    int i;
     OSErr err;
     Boolean needed = false;
     place_vref = place_vol;
@@ -1772,7 +1773,7 @@ static Boolean removing;
 
 static OSErr retire(const EupPath *p)
 {
-    short k;
+    int k;
     long dir;
     short vref;
     for (k = 0; k < cfg.nkeep; k++) if (path_under(p, &cfg.keep[k])) return noErr;
