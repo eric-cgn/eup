@@ -10,7 +10,7 @@
 resource 'SIZE' (-1) {
     reserved, acceptSuspendResumeEvents, reserved, canBackground, doesActivateOnFGSwitch,
     backgroundAndForeground, dontGetFrontClicks, ignoreChildDiedEvents, is32BitCompatible,
-    notHighLevelEventAware, onlyLocalHLEvents, notStationeryAware, dontUseTextEditServices,
+    isHighLevelEventAware, onlyLocalHLEvents, notStationeryAware, dontUseTextEditServices,
     reserved, reserved, reserved,
     400 * 1024, 300 * 1024
 };
@@ -54,7 +54,10 @@ resource 'STR#' (128) {
         "About ^0\311";
         "\322^0\323 is in use.\015Quit ^1 and click Install again.";
         "\322^0\323 could not be replaced.\015Installation failed (error ^1).";
-        "Install ^0 first, then\015open this installer again."
+        "Install ^0 first, then\015open this installer again.";
+        "^0 is installed and requires a restart.";
+        "Restart";
+        "Not enough room on the startup disk."
     }
 };
 
@@ -104,6 +107,7 @@ resource 'DLOG' (130) {
 resource 'DITL' (130) {
     {
         {76, 208, 98, 288}, Button { enabled, "Cancel" },
+        {76, 118, 98, 198}, Button { enabled, "Quit" },
         {0, 0, 110, 300}, UserItem { disabled }
     }
 };

@@ -1,7 +1,7 @@
 /* EUP's version, the one place it is set: the eup command, the programs' 'vers' resources and
    About box, and the release's file names (release.sh reads EUP_VERSION from here). */
-#define EUP_VERSION "1.4"
+#define EUP_VERSION "1.5"
 #define EUP_VERS_MAJOR 0x01     /* BCD, for 'vers' */
-#define EUP_VERS_MINOR 0x40     /* 4.0: minor 4, fix 0 */
+#define EUP_VERS_MINOR 0x50     /* 5.0: minor 5, fix 0 */
 #define EUP_VERS_STAGE release  /* for 'vers' (Rez only): development, alpha, beta, or release */
 #define EUP_YEAR "2026"

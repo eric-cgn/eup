@@ -178,7 +178,7 @@ static void test_errors(void)
     CHECK(parse(&c, BASE "[component y]\nlabel = Y\nsource = y\ntypes = a\ndestination = Macintosh HD:Stuff\n") &&
           has_error(&c, 13, "starts with a disk's name"));
     eup_free(&c);
-    CHECK(parse(&c, BASE "[component y]\nlabel = Y\nsource = y\ntypes = a\ndestination = %system_folder%\n") &&
+    CHECK(parse(&c, BASE "[component y]\nlabel = Y\nsource = y\ntypes = a\ndestination = %preferences%\n") &&
           has_error(&c, 13, "not in this version"));
     eup_free(&c);
     CHECK(parse(&c, BASE "[component y]\nlabel = Y\nsource = y\ntypes = a\ndestination = %chosn%:x\n") &&
@@ -263,6 +263,62 @@ static void test_paths(void)
     CHECK(!eup_split_path(&c, "%chosen%x", EUP_INSTALLED, &p, why));
     CHECK(eup_name(&c, "Fine Name", why) != NULL);
     CHECK(eup_name(&c, "Bad:Name", why) == NULL);
+    eup_free(&c);
+}
+
+static void test_roots(void)
+{
+    EupConfig c;
+    EupPath p, q;
+    char why[200];
+    memset(&c, 0, sizeof c);
+    CHECK(eup_split_path(&c, "%system_folder%", EUP_INSTALLED, &p, why) && p.n == 0 && p.root == EUP_ROOT_SYSTEM);
+    CHECK(eup_split_path(&c, "%control_panels%:Support", EUP_INSTALLED, &p, why) && p.n == 1 && p.root == EUP_ROOT_CONTROL_PANELS);
+    CHECK(eup_split_path(&c, "%extensions%:A:B", EUP_INSTALLED, &p, why) && p.n == 2 && p.root == EUP_ROOT_EXTENSIONS);
+    CHECK(eup_split_path(&c, "%apple_menu%", EUP_INSTALLED, &p, why) && p.root == EUP_ROOT_APPLE_MENU);
+    CHECK(eup_split_path(&c, "%chosen%:A", EUP_INSTALLED, &p, why) && p.root == EUP_ROOT_CHOSEN);
+    CHECK(eup_split_path(&c, "A", EUP_INSTALLED, &p, why) && p.root == EUP_ROOT_CHOSEN);
+    CHECK(eup_split_path(&c, "%extensions%:A", EUP_INSTALLED, &p, why) && eup_split_path(&c, "%chosen%:A", EUP_INSTALLED, &q, why) &&
+          !eup_same_path(&p, &q) && !eup_path_in(&p, &q));
+    CHECK(eup_split_path(&c, "%extensions%:A", EUP_INSTALLED, &p, why) && eup_split_path(&c, "%control_panels%:A", EUP_INSTALLED, &q, why) &&
+          !eup_same_path(&p, &q));
+    CHECK(eup_split_path(&c, "%extensions%:A", EUP_INSTALLED, &q, why) && eup_same_path(&p, &q));
+    CHECK(eup_split_path(&c, "%extensions%:A:B", EUP_INSTALLED, &q, why) && eup_path_in(&q, &p) && !eup_path_in(&p, &q));
+    CHECK(!eup_split_path(&c, "%extensions%x", EUP_INSTALLED, &p, why) && strstr(why, "colon"));
+    CHECK(!eup_split_path(&c, "%fonts%:A", EUP_INSTALLED, &p, why) && strstr(why, "not in this version"));
+    CHECK(!eup_split_path(&c, "%preferences%", EUP_INSTALLED, &p, why));
+    CHECK(!eup_split_path(&c, "%startup_items%", EUP_INSTALLED, &p, why));
+    CHECK(!eup_split_path(&c, "%system_file%", EUP_INSTALLED, &p, why));
+    CHECK(!eup_split_path(&c, "%system_folder%:A", EUP_SOURCE, &p, why));
+    eup_free(&c);
+}
+
+static void test_keys(void)
+{
+    EupConfig c;
+    CHECK(parse(&c, BASE "[component y]\nlabel = Y\nsource = y\ntypes = a\ndestination = %control_panels%\nrestart = yes\nsystem = 7\n") == 0 &&
+          c.comps[1].destination.root == EUP_ROOT_CONTROL_PANELS && c.comps[1].restart == 1 && c.comps[1].system == 7);
+    eup_free(&c);
+    CHECK(parse(&c, BASE "[component y]\nlabel = Y\nsource = y\ntypes = a\nsystem = 6\n") == 0 && c.comps[1].system == 6 && !c.comps[1].restart &&
+          c.comps[0].system == 0);
+    eup_free(&c);
+    CHECK(parse(&c, BASE "[component y]\nlabel = Y\nsource = y\ntypes = a\nsystem = 8\n") && has_error(&c, 13, "system: 6"));
+    eup_free(&c);
+    CHECK(parse(&c, BASE "[component y]\nlabel = Y\nsource = y\ntypes = a\nsystem = seven\nrestart = maybe\n") &&
+          has_error(&c, 13, "system: 6") && has_error(&c, 14, "restart: yes or no"));
+    eup_free(&c);
+    CHECK(parse(&c, BASE "[component y]\nlabel = Y\nsource = y\ntypes = a\nsystem = 7\nsystem = 6\n") && has_error(&c, 14, "given twice"));
+    eup_free(&c);
+    CHECK(parse(&c, BASE "[upgrade]\nremove = %extensions%:Old\nkeep = %control_panels%:Prefs\nremove = %system_folder%\n") &&
+          c.nremove == 1 && c.remove[0].root == EUP_ROOT_EXTENSIONS && c.nkeep == 1 && c.keep[0].root == EUP_ROOT_CONTROL_PANELS &&
+          has_error(&c, 12, "not the folder itself"));
+    eup_free(&c);
+    /* kept and removed in different roots is no conflict; in the same root it is */
+    CHECK(parse(&c, BASE "[upgrade]\nremove = %extensions%:Old\nkeep = %chosen%:Old\n") == 0 && c.nwarnings == 0);
+    eup_free(&c);
+    CHECK(parse(&c, BASE "[upgrade]\nremove = %extensions%:Old\nkeep = %extensions%:Old\n") == 0 && has_warning(&c, 11, "%extensions%:Old"));
+    eup_free(&c);
+    CHECK(parse(&c, BASE "[layout]\nplace = %extensions%: 1, 2\n") && has_error(&c, 10, "a % in a name"));
     eup_free(&c);
 }
 
@@ -649,6 +705,47 @@ static void test_package(void)
     CHECK(eup_pack_check(&in, &pack) > 0 && has_error(&c, 5, "no file or folder \"Missing\"") &&
           has_error(&c, 9, "as is for a file") && has_error(&c, 14, "the same place"));
     eup_free(&c);
+    /* the same place, by root and system: L.txt twice needs two names, so the second is "as" another file */
+    {
+        static const char *H = "[installer]\nproduct = T\n[type a]\nlabel = A\n";
+        static const char *X = "[component x]\nlabel = X\nsource = L.txt\ntypes = a\ndestination = %extensions%\n";
+        char ini[600];
+        static const struct { const char *y; int clash; } CASES[] = {
+            { "destination = %extensions%\n", 1 },                                 /* the same folder */
+            { "destination = %control_panels%\n", 1 },                             /* one folder on System 6 */
+            { "destination = %control_panels%\nsystem = 7\n", 0 },                /* System 7 only: two folders */
+            { "destination = %extensions%\nsystem = 7\n", 1 },                    /* x is for both systems */
+            { "destination = %chosen%\n", 0 },
+            { "destination = %control_panels%\nsystem = 6\n", 1 },
+        };
+        static const char *const NOT_TOGETHER[] = { "system = 6\n", "system = 7\n" };
+        int k;
+        for (k = 0; k < 6; k++) {
+            strcpy(ini, H); strcat(ini, X);
+            strcat(ini, "[component y]\nlabel = Y\nsource = App.bin\nas = L.txt\ntypes = a\n"); strcat(ini, CASES[k].y);
+            CHECK(parse(&c, ini) == 0);
+            in.config = &c;
+            CHECK((eup_pack_check(&in, &pack) > 0 && has_error(&c, 10, "the same place")) == CASES[k].clash);
+            if (pack) eup_pack_free(pack);
+            eup_free(&c);
+        }
+        /* one for each system, in the same place, or in two folders that are one on System 6 */
+        for (k = 0; k < 2; k++) {
+            strcpy(ini, H);
+            strcat(ini, "[component x]\nlabel = X\nsource = L.txt\ntypes = a\ndestination = %extensions%\nsystem = 6\n");
+            strcat(ini, "[component y]\nlabel = Y\nsource = App.bin\nas = L.txt\ntypes = a\ndestination = %control_panels%\n");
+            strcat(ini, NOT_TOGETHER[k]);
+            CHECK(parse(&c, ini) == 0);
+            in.config = &c;
+            if (k == 0) {       /* both for System 6: clash */
+                CHECK(eup_pack_check(&in, &pack) > 0 && has_error(&c, 11, "the same place"));
+            } else {            /* one for each system: none */
+                CHECK(eup_pack_check(&in, &pack) == 0);
+                if (pack) eup_pack_free(pack);
+            }
+            eup_free(&c);
+        }
+    }
 }
 
 int main(void)
@@ -656,6 +753,8 @@ int main(void)
     test_good();
     test_errors();
     test_paths();
+    test_roots();
+    test_keys();
     test_roman();
     test_macbinary();
     test_rfork();

@@ -1,5 +1,17 @@
 # Changes
 
+## 1.5
+
+- `destination`, `remove`, and `keep` can start with `%system_folder%`, `%control_panels%`, `%extensions%`, or `%apple_menu%`, the folders on the startup disk, as they can with `%chosen%`. On System 7 the installer finds them with FindFolder. On System 6 all four are the System Folder.
+- `restart = yes` on a component makes the last window say "PRODUCT is installed and requires a restart." with Restart and Quit. Restart asks the Finder to restart under System 7, and uses the Shutdown Manager under System 6.
+- `system = 6` or `system = 7` on a component limits it to systems before System 7, or to System 7 and later. A component for the other system isn't installed, listed, or counted. A group with no components left has no heading.
+- Install is dim if the startup disk or the chosen disk lacks the room for its part. When they are one disk, the needs add up. If the startup disk is the one that's short, the window says "Not enough room on the startup disk."
+- The install folder isn't made when nothing goes into it.
+- A file replaced in a startup disk folder keeps its place in the Finder window.
+- The installer program answers the Finder's quit event, so Shut Down and Restart from the Finder can quit an installer that is open.
+- Installers from INI files without these keys behave as in 1.4.
+- The release disk's Read Me carries the part number, #1E6-DE01-V15.
+
 ## 1.4
 
 - StuffIt Expander no longer leaves a `.ungz` file beside an installer it decodes from `.hqx` or `.bin`. The installer's data fork now starts with `EUP `, not a gzip stream.

@@ -12,9 +12,14 @@
 typedef unsigned char *PStr;
 #define EUP_C(s) ((char *)(s) + 1)
 
-/* A path, split into names (each a PStr); in 1.0 every installed path is inside %chosen%, the folder
-   the user picks, and every source path is inside the INI's folder */
+/* Where an installed path starts: %chosen%, the folder the user picks, or a folder on the startup disk.
+   On System 6 the four special folders are all the System Folder. */
+enum { EUP_ROOT_CHOSEN = 0, EUP_ROOT_SYSTEM, EUP_ROOT_CONTROL_PANELS, EUP_ROOT_EXTENSIONS, EUP_ROOT_APPLE_MENU, EUP_ROOTS };
+
+/* A path, split into names (each a PStr); every source path is inside the INI's folder, and every
+   installed path is inside its root */
 typedef struct {
+    int root;                       /* installed paths only: an EUP_ROOT */
     int n;
     PStr *names;
 } EupPath;
@@ -44,7 +49,7 @@ typedef struct {
     PStr id, label, description;    /* description: "" if none */
     int group;                      /* its [group], by index, or -1 */
     EupPath source;                 /* a file or folder in the INI's folder */
-    EupPath destination;            /* the folder it goes into, inside %chosen% (n 0 for %chosen% itself) */
+    EupPath destination;            /* the folder it goes into, inside its root (n 0 for the root itself) */
     PStr as;                        /* the installed name, or NULL for the file's own */
     unsigned long type, creator;    /* overrides, if has_type, has_creator */
     int has_type, has_creator;
@@ -53,6 +58,8 @@ typedef struct {
     int text;                       /* plain files are text: converted, and TEXT/ttxt unless overridden */
     int compress;
     int checked;                    /* checked in a custom type's list at first */
+    int restart;                    /* the install ends by asking for a restart */
+    int system;                     /* 0 any system, 6 only before System 7, 7 only System 7 or later */
     int ntypes;
     int *types;                     /* the types it's in, by index */
 } EupComp;
@@ -112,15 +119,18 @@ void eup_free(EupConfig *c);
 
 /* Paths, by the INI's rules: the colon separates names; %% is a %; a name is 1 to 31 characters, with no
    colon, not starting with a period. A source path is relative to the INI's folder, with or without a
-   leading colon. An installed path starts with %chosen% or is relative to it. On an error, returns 0
+   leading colon. An installed path starts with %chosen%, %system_folder%, %control_panels%, %extensions%,
+   or %apple_menu%, or is relative to %chosen%. On an error, returns 0
    and puts the reason in why (at least 200 bytes). */
 enum { EUP_SOURCE, EUP_INSTALLED };
 int eup_split_path(EupConfig *c, const char *s, int kind, EupPath *out, char *why);
 /* A name by the same rules (with %% for a %); NULL and why on an error */
 PStr eup_name(EupConfig *c, const char *s, char *why);
-/* Whether two paths are the same (names compared as the Mac does, ignoring case) */
+/* A root's name, as written in the INI (%chosen%, ...) */
+const char *eup_root_name(int root);
+/* Whether two paths are the same (same root, and names compared as the Mac does, ignoring case) */
 int eup_same_path(const EupPath *a, const EupPath *b);
-/* Whether a is b, or inside it */
+/* Whether a is b, or inside it (the same root) */
 int eup_path_in(const EupPath *a, const EupPath *b);
 int eup_same_name(const unsigned char *a, const unsigned char *b);
 

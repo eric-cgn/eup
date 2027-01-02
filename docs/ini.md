@@ -67,11 +67,19 @@ Paths are written the Mac way, on every system:
 - **Source paths** (the files to install, and the texts) are always inside the INI's folder,
   written with or without the Mac's leading colon for a relative path: `:Plug-Ins:Web Fonts.bin`
   and `Plug-Ins:Web Fonts.bin` are the same. A path to a folder may end in a colon.
-- **Installed paths** (`destination`, `remove`, `keep`) are inside the folder the user picks,
-  `%chosen%`. Write `%chosen%:Mill Plug-Ins`, `:Mill Plug-Ins`, or (one name) `Mill Plug-Ins`. A
-  path that starts with a name and has a colon after it, like `Macintosh HD:System Folder`, names
-  a disk, and isn't allowed; nor are `%system_folder%` and the other substitutions of later
-  versions.
+- **Installed paths** (`destination`, `remove`, `keep`) start in the folder the user picks,
+  `%chosen%`, or in one of four folders on the startup disk. Write `%chosen%:Mill Plug-Ins`,
+  `:Mill Plug-Ins`, or (one name) `Mill Plug-Ins` for the chosen folder. A path that starts with a
+  name and has a colon after it, like `Macintosh HD:System Folder`, names a disk, and isn't
+  allowed.
+- **The startup disk's folders** are `%system_folder%`, `%control_panels%`, `%extensions%`, and
+  `%apple_menu%`. Each can be followed by a colon and a path, as `%chosen%` is:
+  `%control_panels%:My Support`. On System 7 and later they are the System Folder, its
+  Control Panels folder, its Extensions folder, and its Apple Menu Items folder, as FindFolder
+  finds them. On System 6 all four are the System Folder. A path can't name one of these folders
+  in `remove` or `keep`, only something inside it. They aren't allowed where only the chosen
+  folder makes sense, such as the names in `[layout]`. The other substitutions of later versions,
+  such as `%preferences%` and `%fonts%`, are still refused.
 - **`%%`** is a `%` in a name: `50%% off`. A `%` on its own is an error.
 - **A name** is 1 to 31 characters, without control characters, and doesn't start with a period
   (the Mac keeps those for drivers). Names are compared as the Mac compares them, without regard
@@ -166,9 +174,13 @@ What's installed, in the order written. Each component is one file or one folder
 | `flags` | The file's Finder flags: a number (`0x2000`) or names separated by commas: `bundle` (0x2000, which an application with its own icon needs), `invisible`, `alias`, `stationery`, `custom_icon`, `name_locked`, `no_init`, `shared`. For a file only. | the file's own (zero for Retro68's `.bin` files) |
 | `text` | `yes`: plain files are text. They become `TEXT`/`ttxt` (unless `type`, `creator` say otherwise), and on Linux and macOS are converted from UTF-8 to Mac Roman, with CR line ends. | `no` |
 | `compress` | `no`: stored as they are, not compressed: a bigger installer that installs faster. | `yes` |
+| `restart` | `yes`: when this component is installed, the installer ends by asking for a restart. | `no` |
+| `system` | `6`: only for systems before System 7. `7`: only for System 7.0 and later. Any other value is an error. A component for the other system isn't installed, isn't listed in a custom type, and isn't counted in the space needed. A group whose components are all left out has no heading. | both |
 
 A file that two components name is packaged once (if they name it the same way). Two things
-can't be installed in the same place.
+can't be installed in the same place. Because the four startup disk folders are one folder on
+System 6, two things in different ones count as the same place too, unless one of the two
+components has `system = 7`, or the two have different `system` values.
 
 ## [upgrade]
 
@@ -176,8 +188,8 @@ can't be installed in the same place.
 |---|---|
 | `detect` | A file name that marks an earlier install. When the user chooses a folder that holds a file of this name, the installer installs into that folder as it is, instead of making a new folder in it. |
 | `require` | The name of software that must be installed first: `require = Mill`. Up to 63 characters. Needs `detect`: the installer looks for an earlier install as `detect` finds one, in the install folder (from Install Location's default, or Choose…), and if there's none, refuses to install and says "Install Mill first, then open this installer again." Nothing is written. For an add-on that goes into another product's folder. |
-| `remove` | An installed path to remove before installing: a name from an earlier version. A folder is removed only if it's empty. Repeated, one to a line. Not done by a type with `remove_old = no`. |
-| `keep` | An installed path not to replace: if the file is there, the installer leaves it and skips the one it carries (a settings file, say). Repeated. |
+| `remove` | An installed path to remove before installing: a name from an earlier version. A folder is removed only if it's empty. It may start with a startup disk folder, such as `%extensions%:Old Name`. Repeated, one to a line. Not done by a type with `remove_old = no`. |
+| `keep` | An installed path not to replace: if the file is there, the installer leaves it and skips the one it carries (a settings file, say). It may start with a startup disk folder. Repeated. |
 
 `remove` never touches what `keep` names, nor anything in a kept folder; the packagers warn of an
 INI that names one in both.
@@ -214,9 +226,12 @@ places Mill at `18, 9` and its folders a row down at `108, 79` and `198, 79`.
 1. If the INI names them, the description screen, then the license screen.
 2. The install window: the type pop-up, the box (the type's description, or a custom type's
    list), the disk space available and needed, and **Install Location**, which names the folder and
-   disk. **Choose…** picks another place. It recognizes an earlier install by `detect`: Save
+   disk. The space line is for the install folder's disk. What goes into the startup disk's
+   folders needs room on the startup disk, and if that is the install folder's disk too, the
+   line adds both. **Choose…** picks another place. It recognizes an earlier install by `detect`: Save
    with the install folder's name, or with that folder open, and the installer installs into it.
-   **Install** is dim if nothing is picked or there isn't room. With `require`, Install looks for
+   **Install** is dim if nothing is picked or either disk lacks the room, and if it's the
+   startup disk, a line under the space says "Not enough room on the startup disk." With `require`, Install looks for
    an earlier install first, and without one says so and goes back to the choices.
 3. Installing, in a small window. First, if a file it would replace or remove is open (an
    application that's running, say), it stops before it writes anything and names the file and
@@ -227,13 +242,18 @@ places Mill at `18, 9` and its folders a row down at `108, 79` and `198, 79`.
    file it would have replaced. A file that can't be replaced is put back as it was, and the
    installer says which.
 4. The end, in the same small window: "PRODUCT is installed." with **Quit**, or the error with
-   **OK**, back to the choices. After a Cancel, the choices say "Installation canceled."
+   **OK**, back to the choices. After a Cancel, the choices say "Installation canceled." If an
+   installed component has `restart = yes`, the window says "PRODUCT is installed and requires a
+   restart." with **Restart** and **Quit**. Under System 7 and later, Restart asks the Finder to
+   restart, which lets other applications save their work first. Under System 6 it restarts the
+   Mac at once. The installer closes its file and writes out the disks first.
 
 Space needed is counted as each fork rounded up to a whole K.
 
 ## Limits
 
-- Everything goes inside the folder the user picks: nothing in the System Folder yet.
+- Files go inside the folder the user picks or the four startup disk folders. Nothing is added to
+  the System file, and the installer doesn't check the Mac's hardware.
 - Up to 2,000 files, and folders 30 deep. At most 40 errors are listed at once.
 - Texts up to 32,000 characters.
 - An installer's resource fork (the INI, texts, and record of each file) is under 16 MB; the
